@@ -13,6 +13,8 @@
  *   recordType: { id, developerName, label } | null,
  *   sections: [{
  *     id, label,
+ *     columns: 1 | 2 | 3 | 4 | null,     // colunas iguais da seção (Columns__c). null: a fonte
+ *                                          // não declara colunas e vale o `width` de cada campo
  *     fields: [{
  *       apiName, label, dataType, required, readOnly, helpText, maxLength,
  *       kind: 'field' | 'reference' | 'multireference' | 'attachment' | 'content',
@@ -27,12 +29,20 @@
  *                                          // componente, lidos da linha da definição
  *       options: [{ value, label, validFor }] | null,
  *       controllerField: string | null,
- *       visibility: Visibility | null
+ *       visibility: Visibility | null,
+ *       column: number | null,            // coluna da seção (1..columns) onde o componente empilha
+ *       fullRow: boolean                  // ocupa a largura toda e quebra as colunas
  *     }]
  *   }],
+ *
+ * Layout de uma seção com `columns`: ver montarFaixas(). Os campos continuam
+ * numa lista plana (`fields`), na ordem de leitura, para validação e envio.
  *   attachments: { required, minimumCount, documents: [{ code, label }], component },
  *   backendFields: { [apiName]: value },   // gravados pelo BFF, nunca renderizados
- *   formDefinition: { id, key, version, status, versionKey, label, source, channel, description } | null,
+ *   formDefinition: { id, key, version, status, versionKey, label, source, channel, description,
+ *                     analystEmailFieldApiName, skSessionFieldApiName } | null,
+ *                                          // os dois últimos: em que campo o canal grava o e-mail do
+ *                                          // analista e a SK session — ver camposDoCanal()
  *   diagnostics: { calls: [...], warnings: [...] }
  * }
  *
@@ -132,6 +142,61 @@ export function backendFieldsFromForm(form) {
   return out;
 }
 
+/**
+ * O contexto que o CANAL manda em todo envio, fora do layout do formulário:
+ * o e-mail do analista que abriu a solicitação e a SK session do atendimento
+ * (Magic Link). O formulário só diz em QUE CAMPO gravar cada um
+ * (`AnalystEmailFieldApiName__c` / `SkSessionFieldApiName__c`, que o Form
+ * Builder copia do FormBuilderAllowlist__mdt); o VALOR é do canal.
+ *
+ * Mesmos nomes de FormDefinitionController.FormComponent, que é o que o Magic
+ * Link lê.
+ */
+export const CONTEXTO_DO_CANAL = Object.freeze([
+  Object.freeze({
+    chave: 'analystEmail',
+    campo: 'analystEmailFieldApiName',
+    coluna: 'AnalystEmailFieldApiName__c',
+    label: 'E-mail do analista',
+  }),
+  Object.freeze({
+    chave: 'skSession',
+    campo: 'skSessionFieldApiName',
+    coluna: 'SkSessionFieldApiName__c',
+    label: 'SK session',
+  }),
+]);
+
+/**
+ * O mesmo padrão de FormAuxiliaryCaseService.EMAIL_PATTERN: e-mail fora dele
+ * é gravado no envio, mas o Salesforce não copia para o Caso auxiliar.
+ */
+const PADRAO_DE_EMAIL = /^[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+export const emailValido = (valor) => PADRAO_DE_EMAIL.test(String(valor ?? '').trim());
+
+/**
+ * Os campos que o contexto do canal grava no registro do formulário.
+ *
+ * Lê `values.__channelContext = { analystEmail, skSession }` — fora do espaço
+ * de nomes dos campos, como `__attachments` e `__listas`. Valor vazio não vai:
+ * fora de um atendimento não existe SK session, e o canal manda o que tem.
+ * Valor preenchido num formulário que não diz onde gravá-lo volta em
+ * `ignorados`, para a tela avisar em vez de sumir com ele.
+ */
+export function camposDoCanal(contract, values) {
+  const contexto = values?.__channelContext ?? {};
+  const campos = {};
+  const ignorados = [];
+  for (const { chave, campo } of CONTEXTO_DO_CANAL) {
+    const valor = String(contexto[chave] ?? '').trim();
+    if (!valor) continue;
+    const apiName = contract?.formDefinition?.[campo];
+    if (apiName) campos[apiName] = valor;
+    else ignorados.push(chave);
+  }
+  return { campos, ignorados };
+}
+
 
 export function emptyAttachments() {
   return { required: false, minimumCount: 0, documents: [], component: null };
@@ -154,14 +219,58 @@ export function makeField(apiName, overrides = {}) {
     /** { message, logic, conditions } — condição VERDADEIRA significa inválido. */
     validation: null,
     /**
-     * FULL | HALF | THIRD — largura na linha, como o Cognito modela em cols.
-     * `null` quando a fonte não declara largura: aí quem decide é o tipo do
-     * campo, que é o comportamento que a UI API e a Screen Flow já tinham.
+     * LEGADO. FULL | HALF | THIRD — largura na linha, como o Cognito modela em
+     * cols. Só vale numa seção sem `columns`. `null` quando a fonte não declara
+     * largura: aí quem decide é o tipo do campo, que é o comportamento que a
+     * UI API e a Screen Flow já tinham.
      */
     width: null,
+    /** Coluna da seção (1..columns) onde o componente empilha. null = 1. */
+    column: null,
+    /** Ocupa a largura toda da seção e quebra as colunas. */
+    fullRow: false,
     ...overrides,
   };
 }
+
+/**
+ * O layout de uma seção com colunas, em FAIXAS. Espelha c/formColumns do
+ * Form Builder, para o canal desenhar igual ao Runner e ao Caso.
+ *
+ *   - a seção tem `columns` colunas iguais (1 a 4);
+ *   - cada componente empilha na sua `column`, na ordem de `fields`;
+ *   - um componente `fullRow` ocupa a largura toda e as colunas recomeçam
+ *     abaixo dele.
+ *
+ * Devolve [{ full: item } | { columns: [[item, ...], ...] }]. Tolerante: sem
+ * `column` vale a 1, coluna acima da última vai para a última, e numa seção
+ * de 1 coluna não existe linha inteira. Nenhum componente se perde.
+ *
+ * `itens` é opcional: por padrão `section.fields`. Quem já filtrou os
+ * visíveis passa a lista filtrada.
+ */
+export function montarFaixas(section, itens = section?.fields ?? []) {
+  const n = Math.min(Math.max(Math.trunc(Number(section?.columns)) || 1, 1), 4);
+  const faixas = [];
+  let atual = null;
+  for (const item of itens) {
+    if (n > 1 && item.fullRow === true) {
+      faixas.push({ full: item });
+      atual = null;
+      continue;
+    }
+    if (!atual) {
+      atual = { columns: Array.from({ length: n }, () => []) };
+      faixas.push(atual);
+    }
+    const c = Math.min(Math.max(Math.trunc(Number(item.column)) || 1, 1), n) - 1;
+    atual.columns[c].push(item);
+  }
+  return faixas;
+}
+
+/** A seção declara colunas? Se não, o canal desenha pelo `width` de cada campo (legado). */
+export const temColunas = (section) => section?.columns != null;
 
 /**
  * Índice de campos vindo do EntityParticle, para busca por API name.
@@ -618,6 +727,16 @@ export function buildSubmitPayload(contract, values) {
     if (value !== undefined && value !== null && value !== '') record[f.apiName] = value;
   }
 
+  // O contexto do canal entra depois das respostas — é o canal quem sabe quem
+  // é o analista e qual é a sessão — e antes dos campos do back-end, que
+  // continuam sendo a última palavra.
+  const canal = camposDoCanal(contract, values);
+  const canalSobrescreveu = [];
+  for (const [apiName, value] of Object.entries(canal.campos)) {
+    if (record[apiName] !== undefined && record[apiName] !== value) canalSobrescreveu.push(apiName);
+    record[apiName] = value;
+  }
+
   const backendFields = contract.backendFields ?? {};
   const overwritten = [];
   for (const [apiName, value] of Object.entries(backendFields)) {
@@ -664,6 +783,13 @@ export function buildSubmitPayload(contract, values) {
       .map((f) => f.apiName),
     injectedFields: backendFields,
     injectedOverwroteForm: overwritten,
+    // Gravados a partir do contexto do canal (e-mail do analista, SK session),
+    // no campo que o formulário indica. Os campos do back-end ainda vencem.
+    channelFields: Object.fromEntries(
+      Object.entries(canal.campos).filter(([apiName]) => record[apiName] === canal.campos[apiName])
+    ),
+    channelOverwroteForm: canalSobrescreveu,
+    channelIgnored: canal.ignorados,
     // O composite em palavras, na ordem: o que cada subrequisição cria e de onde
     // vem cada vínculo. O inspetor mostra isto acima do JSON.
     etapas: composto ? descreverEtapas(subrequests, itens, vinculos) : [],

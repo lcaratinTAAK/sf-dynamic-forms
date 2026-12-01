@@ -100,11 +100,13 @@ está descrito em `server/contract.js`.
     {
       id, label, visibility,
       repeating: false,        // true → é uma lista; ver abaixo
+      columns: 2,              // 1..4 colunas iguais; null → layout legado por `width`
       fields: [
         {
           apiName, label, dataType, required, readOnly,
           helpText, maxLength, options, controllerField,
-          width,                 // FULL | HALF | THIRD
+          column, fullRow,       // coluna da seção onde empilha / ocupa a linha inteira
+          width,                 // LEGADO: FULL | HALF | THIRD, só numa seção sem `columns`
           hidden, defaultValue,  // campo que não se desenha, mas vai no payload
           visibility,            // { logic, expression, conditions[] }
           requiredWhen,          // mesma forma — torna obrigatório sob condição
@@ -115,9 +117,28 @@ está descrito em `server/contract.js`.
   ],
   attachments: { required, minimumCount, documents[] },
   backendFields: { RecordTypeId, Type },   // gravados sem passar pelo formulário
+  formDefinition: {
+    ...,
+    analystEmailFieldApiName,  // onde o canal grava o e-mail do analista (ex. MagiclinkAnalystEmail__c)
+    skSessionFieldApiName,     // onde o canal grava a SK session (ex. SKSession__c)
+  },
   diagnostics: { calls[], warnings[] },
 }
 ```
+
+O e-mail do analista e a SK session não são perguntas do formulário: o canal
+(Magic Link) manda os dois em todo envio. A definição só diz em que campo
+gravar cada um. Na tela, o botão **Magic Link** acima do formulário abre os dois
+campos; o envio lê `values.__channelContext = { analystEmail, skSession }` e
+grava cada valor no campo indicado (`camposDoCanal()` em `server/contract.js`).
+Vazio não vai; formulário sem o campo indicado devolve o valor em
+`channelIgnored`.
+
+O layout é da seção: `columns` colunas de mesma largura, cada componente
+empilhado na sua `column`, e um componente `fullRow` ocupando a largura toda e
+quebrando as colunas. `montarFaixas(section)` (em `server/contract.js`) devolve
+as faixas prontas para desenhar; `fields` continua plano, na ordem de leitura,
+então validação e envio não mudam. Em tela estreita tudo vira uma coluna.
 
 Uma seção com `repeating: true` é uma lista: cada item vira um **registro de
 `childObject`**, no Record Type `childRecordTypeId`, e o envio deixa de ser um

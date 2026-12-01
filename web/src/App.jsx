@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import * as api from './api.js';
 import FormRenderer from './components/FormRenderer.jsx';
+import ContextoDoCanal from './components/ContextoDoCanal.jsx';
 import Inspector from './components/Inspector.jsx';
 import Info from './components/Info.jsx';
 import InfoCustom from './components/InfoCustom.jsx';
@@ -28,6 +29,9 @@ export default function App() {
   const [contract, setContract] = useState(null);
   const [values, setValues] = useState({});
   const [files, setFiles] = useState([]);
+  // O que o Magic Link manda em todo envio, fora do formulário. É do
+  // atendimento, não do formulário: sobrevive à troca de formulário.
+  const [canal, setCanal] = useState({ analystEmail: '', skSession: '' });
   const [submitResult, setSubmitResult] = useState(null);
   const [createResult, setCreateResult] = useState(null);
   const [creating, setCreating] = useState(false);
@@ -154,7 +158,9 @@ export default function App() {
     setError(null);
     setCreateResult(null);
     try {
-      setSubmitResult(await api.submit(contract, { ...values, __attachments: files }));
+      setSubmitResult(
+        await api.submit(contract, { ...values, __attachments: files, __channelContext: canal })
+      );
     } catch (e) {
       setError(e.message);
     }
@@ -164,7 +170,9 @@ export default function App() {
     setError(null);
     setCreating(true);
     try {
-      setCreateResult(await api.createRecord(contract, { ...values, __attachments: files }));
+      setCreateResult(
+        await api.createRecord(contract, { ...values, __attachments: files, __channelContext: canal })
+      );
     } catch (e) {
       setCreateResult({ ok: false, error: e.message });
     } finally {
@@ -270,6 +278,14 @@ export default function App() {
 
           {error && <div className="note err">{error}</div>}
           {loading && <div className="empty">Carregando definição…</div>}
+
+          {!loading && contract?.source === 'FORM_SPEC' && (
+            <ContextoDoCanal
+              formDefinition={contract.formDefinition}
+              valor={canal}
+              onChange={setCanal}
+            />
+          )}
 
           {!loading && contract && (
             <FormRenderer

@@ -91,6 +91,7 @@ function vinculoDe(r) {
 }
 
 const CAMPOS = `Id, Name, RecordType.DeveloperName, Form__c, Parent__c, Sort__c, Width__c,
+  Columns__c, Column__c, FullRow__c,
   ObjectApiName__c, TargetRecordTypeDevName__c,
   FormKey__c, Version__c, Status__c, VersionKey__c,
   TypeFieldApiName__c, TypeValue__c, PriorityFieldApiName__c, PriorityValue__c,
@@ -107,6 +108,18 @@ const CAMPOS = `Id, Name, RecordType.DeveloperName, Form__c, Parent__c, Sort__c,
   ChildRecordTypeDevName__c, ChildCaseFieldApiName__c, ChildListFieldApiName__c,
   MappingType__c, TargetFieldApiName__c,
   ReferenceType__c, ReferenceObjectApiName__c, ExternalIdFieldApiName__c`.replace(/\s+/g, ' ');
+
+/**
+ * Onde o canal grava o contexto que manda em todo envio, fora do layout: o
+ * e-mail do analista e a SK session (Magic Link). Só na raiz, e só o NOME do
+ * campo — o Form Builder copia do FormBuilderAllowlist__mdt ao salvar.
+ *
+ * Ficam fora de CAMPOS porque nasceram depois (SWSS-5528): numa org sem o
+ * deploy, citá-las derrubaria a SOQL inteira e nenhum formulário abriria. A
+ * especificação pede com elas e, se a org não as conhece, refaz sem (ver
+ * buildContract).
+ */
+const CAMPOS_DO_CANAL = ['AnalystEmailFieldApiName__c', 'SkSessionFieldApiName__c'];
 
 /** Choices__c é salvo como "a;b;c"; o Salesforce já normaliza (trim, sem repetidos). */
 const splitChoices = (raw) =>
@@ -147,8 +160,8 @@ const canais = (valor) => (valor ? String(valor).split(';').filter(Boolean) : []
 // A raiz entra mesmo inativa: um rascunho tem a raiz com IsActive__c = false, e
 // sem ela a especificação não monta. Nas outras linhas o filtro continua: linha
 // desativada some da leitura.
-export const querySpec = (formId) =>
-  `SELECT ${CAMPOS} FROM ${OBJ} ` +
+export const querySpec = (formId, { semCamposDoCanal = false } = {}) =>
+  `SELECT ${semCamposDoCanal ? CAMPOS : `${CAMPOS}, ${CAMPOS_DO_CANAL.join(', ')}`} FROM ${OBJ} ` +
   `WHERE (Id = '${formId}' OR Form__c = '${formId}') AND (IsActive__c = true OR Id = '${formId}') ` +
   `ORDER BY Sort__c NULLS FIRST, Name`;
 
@@ -201,7 +214,7 @@ export async function buildContract({ formId, objectApiName, recordTypeDevName =
   //    cliente já leu para montar o seletor. Sem ele, a consulta dependeria do
   //    retorno da especificação, e as subrequisições do lote são independentes
   //    — era isso que obrigava a duas chamadas separadas.
-  const q = querySpec(formId);
+  let q = querySpec(formId);
   let pacote = await schemaEFormulario(objectApiName, {
     specSoql: q,
     recordTypeDevName,
@@ -213,6 +226,20 @@ export async function buildContract({ formId, objectApiName, recordTypeDevName =
       (recordTypeDevName ? ' + RecordType' : ''),
     { replayId: `pacote:${objectApiName}:${formId}:${recordTypeDevName ?? ''}`, method: 'POST' }
   );
+
+  // 1.1 Org sem os campos do canal (deploy da SWSS-5528 pendente): a SOQL da
+  //     especificação volta INVALID_FIELD e o resto do lote vem certo. Refaz só
+  //     ela, sem esses campos — o formulário abre, e o contexto do canal fica
+  //     sem destino até o deploy.
+  if (CAMPOS_DO_CANAL.some((c) => pacote.erroDaSpec?.includes(c))) {
+    avisos.push(
+      `${OBJ} desta org ainda não tem ${CAMPOS_DO_CANAL.join(' / ')} (deploy da SWSS-5528 pendente). ` +
+        'O formulário abre, mas o e-mail do analista e a SK session não têm campo de destino no envio.'
+    );
+    q = querySpec(formId, { semCamposDoCanal: true });
+    track('Refazendo a especificação sem os campos do canal', `/query?q=${q}`);
+    pacote = { ...pacote, spec: (await soql(q)).records ?? [], erroDaSpec: null };
+  }
 
   let indiceDeCampos = indexarCampos(pacote.campos);
   let controladorDe = pacote.controladorDe ?? {};
@@ -437,6 +464,10 @@ export function specToContract(
     source: 'FORM_SPEC',
     channel: raiz.Channel__c ?? null,
     description: raiz.Description__c ?? null,
+    // Onde o canal grava o contexto do envio (ver CAMPOS_DO_CANAL). Só o nome
+    // do campo: o valor vem do canal, não do formulário.
+    analystEmailFieldApiName: raiz.AnalystEmailFieldApiName__c ?? null,
+    skSessionFieldApiName: raiz.SkSessionFieldApiName__c ?? null,
   };
 
   contract.backendFields = backendFieldsFromForm({
@@ -684,6 +715,17 @@ export function specToContract(
     return null;
   };
 
+  // O lugar do componente nas colunas da seção (Column__c, FullRow__c). Vale
+  // para qualquer tipo; o `width` acima só é lido numa seção sem colunas.
+  const paraItemNaColuna = (r, ctx) => {
+    const item = paraItem(r, ctx);
+    if (item) {
+      item.column = r.Column__c ?? null;
+      item.fullRow = r.FullRow__c === true;
+    }
+    return item;
+  };
+
   // --- monta as seções ---
   const secoes = [];
   const soltos = [];
@@ -732,13 +774,14 @@ export function specToContract(
           );
           return false;
         })
-        .map((r) => paraItem(r, contextoDosItens))
+        .map((r) => paraItemNaColuna(r, contextoDosItens))
         .filter(Boolean);
 
       secoes.push({
         id: filho.Id,
         label: filho.Name,
         visibility: visibilidadeDe(filho),
+        columns: filho.Columns__c ?? null,
         repeating: true,
         itemLabel: filho.ItemLabel__c || 'Item',
         addButtonText: filho.AddButtonText__c || 'Adicionar item',
@@ -763,11 +806,13 @@ export function specToContract(
 
     if (t === 'Section') {
       // Lambda, e não `map(paraItem)`: o índice do map cairia no lugar do contexto.
-      const itens = filhosDe(filho.Id).map((r) => paraItem(r)).filter(Boolean);
+      const itens = filhosDe(filho.Id).map((r) => paraItemNaColuna(r)).filter(Boolean);
       secoes.push({
         id: filho.Id,
         label: filho.Name,
         visibility: visibilidadeDe(filho),
+        // null: definição de antes das colunas, desenhada pelo `width` (legado).
+        columns: filho.Columns__c ?? null,
         repeating: false,
         fields: itens,
       });

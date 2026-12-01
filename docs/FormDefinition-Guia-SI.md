@@ -159,6 +159,7 @@ Bloco visual. Pode carregar regras `SHOW` próprias: a seção inteira aparece o
 | Rótulo | API Name | Tipo | Quem lê | Descrição |
 | :-- | :-- | :-- | :-- | :-- |
 | Nome | `Name` | Text(80) | Front | Título da seção. |
+| Colunas | `Columns__c` | Number(1,0) | Front | Quantas colunas **iguais** a seção tem: 1 a 4. Os componentes filhos dizem em qual empilham (`Column__c`) ou que ocupam a linha inteira (`FullRow__c`). Vazio: definição de antes das colunas, desenhada pelo `Width__c` de cada filho. Também vale para `RepeatingSection`. Ver "Layout em colunas" abaixo. |
 | Lógica dos filtros | `FilterLogicType__c` | Picklist: ALL, ANY, CUSTOM | Front | Como as regras `SHOW` filhas se combinam. |
 | Lógica de filtro | `FilterLogic__c` | Text(255) | Front | Expressão sobre os números das regras quando `CUSTOM`, ex. `1 AND (2 OR 3)`. Interpretar, nunca `eval`. |
 
@@ -175,6 +176,31 @@ ORDER BY Sort__c
 ```
 
 A segunda seção tem uma regra `SHOW` filha (`ConditionFieldApiName__c = SI_RequesterType__c EQUALS Parceiro`): ela e todos os campos dentro dela só aparecem para parceiro.
+
+### Layout em colunas
+
+O layout é da **seção**, não do campo. A seção tem `Columns__c` colunas de mesma largura, e cada componente filho (Field, Reference, MultiReference, Attachment, Content) tem:
+
+| Rótulo | API Name | Tipo | Descrição |
+| :-- | :-- | :-- | :-- |
+| Coluna | `Column__c` | Number(1,0) | Coluna (a partir de 1) em que o componente empilha. Vazio = 1. Maior que `Columns__c` = a última. |
+| Ocupar linha inteira | `FullRow__c` | Checkbox | Ocupa toda a largura da seção e **quebra** as colunas: o que vem depois (em `Sort__c`) recomeça nas colunas, abaixo dele. Ignorado numa seção de 1 coluna. |
+
+Para desenhar: percorra os filhos em `Sort__c`; cada `FullRow__c` vira uma faixa sozinho; os demais entram na faixa de colunas corrente, na sua `Column__c`. Dentro da coluna, a ordem é `Sort__c`. Numa tela estreita, tudo vira uma coluna, faixa por faixa e, dentro da faixa, coluna 1 inteira e depois coluna 2. Implementação de referência: `montarFaixas()` em `server/contract.js`.
+
+```
+Seção [Columns__c = 2]
+┌──────────────────┬──────────────────┐
+│ CEP     (col 1)  │ Número  (col 2)  │
+│ Bairro  (col 1)  │ Cidade  (col 2)  │
+├──────────────────┴──────────────────┤
+│ Observações (FullRow__c)            │
+├──────────────────┬──────────────────┤
+│ Banco   (col 1)  │ Agência (col 2)  │
+└──────────────────┴──────────────────┘
+```
+
+`Width__c` está **deprecado**: o Form Builder ainda grava um valor derivado das colunas (FULL para linha inteira ou seção de 1 coluna, HALF para 2, THIRD para 3 ou 4) só para quem ainda não lê `Columns__c`.
 
 ## 6. `RepeatingSection` — lista repetível
 
@@ -235,7 +261,8 @@ Vincula uma pergunta a um campo real. Rótulo, tipo, tamanho e ajuda vêm do sch
 | Obrigatório | `IsRequired__c` | Checkbox | Front | Obrigatório **neste formulário**. Independente do required do objeto, que o schema já expõe. |
 | Somente leitura | `IsReadOnly__c` | Checkbox | Front · Submit | Renderizado, não editável, **não enviado**. |
 | Oculto no formulário | `IsHidden__c` | Checkbox | Front · Submit | Não renderizado, mas enviado com `DefaultValue__c`. |
-| Largura | `Width__c` | Picklist: FULL, HALF, THIRD | Front | Largura na linha. |
+| Largura (deprecado) | `Width__c` | Picklist: FULL, HALF, THIRD | Front | Só numa seção sem `Columns__c`. Ver "Layout em colunas" (§5). |
+| Coluna / Linha inteira | `Column__c`, `FullRow__c` | Number, Checkbox | Front | Lugar do componente nas colunas da seção. Ver §5. |
 | Opções | `Choices__c` | LongTextArea | Front | Só para campo **texto** (`STRING`). Opções separadas por **ponto e vírgula** (`;`), ex. `Adicionar pessoa;Despesas condominio` (o Salesforce já grava sem espaços nas pontas e sem repetidas). Preenchido: o front divide no `;` e desenha uma lista de escolha (select) no lugar do input; o que vai no submit continua sendo o **texto** escolhido, no `FieldApiName__c`. Vazio: campo de texto livre. |
 | Lógica dos filtros / Lógica de filtro | `FilterLogicType__c`, `FilterLogic__c` | Picklist, Text | Front | Como as regras `SHOW` filhas se combinam. |
 | Lógica da obrigatoriedade | `RequiredLogicType__c` | Picklist: ALL, ANY | Front | Como as regras `REQUIRE` filhas se combinam. |

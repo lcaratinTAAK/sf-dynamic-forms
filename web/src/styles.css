@@ -459,6 +459,50 @@ textarea:disabled {
   margin-right: 2px;
 }
 
+/* --- contexto do canal (Magic Link): e-mail do analista e SK session -------- */
+
+.canal {
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.canal.is-open {
+  border-color: var(--accent);
+}
+.canal-topo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.canal-resumo {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.canal > .help {
+  margin: 10px 0 12px;
+}
+.canal-campos {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 720px) {
+  .canal-campos {
+    grid-template-columns: 1fr;
+  }
+}
+.canal .help code {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.ruled.ruled-off {
+  color: var(--text-faint);
+  background: var(--surface-2);
+}
+
 /* --- inspetor ------------------------------------------------------------- */
 
 .tabs {
@@ -932,6 +976,43 @@ dl.created.injected dt.mono {
 .lista-item > .body > .field.is-wide,
 .lista-item > .body > .anexo-item {
   grid-column: 1 / -1;
+}
+
+/* --- colunas da seção (Columns__c) ---------------------------------------- */
+
+/* Seção com colunas: o layout vem da seção, não do campo (ver montarFaixas).
+   Cada faixa tem `--cols` colunas iguais, cada coluna é uma pilha, e um
+   componente de linha inteira é uma faixa sozinho. Dentro da coluna todo
+   componente ocupa 100% — `width`, is-wide e afins não valem aqui.
+   Container query, e não media query: o que importa é a largura da seção
+   (o formulário divide a tela com o inspetor), e vale também para o item da
+   lista, que antes nunca virava uma coluna só. */
+.section,
+.lista-item {
+  container-type: inline-size;
+}
+.section > .body.body-colunas,
+.lista-item > .body.body-colunas {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.faixa {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+.faixa-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+@container (max-width: 600px) {
+  .faixa {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .btn-lista {
   align-self: flex-start;

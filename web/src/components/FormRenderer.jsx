@@ -3,7 +3,15 @@ import Field from './Field.jsx';
 import { cenariosPara, suportaDemo } from '../demoData.js';
 import * as api from '../api.js';
 // O MESMO avaliador que o servidor usa. Um módulo puro, sem I/O.
-import { avaliarGrupo, escopoDoItem, isRequired, isVisible, validar } from '../../../server/contract.js';
+import {
+  avaliarGrupo,
+  escopoDoItem,
+  isRequired,
+  isVisible,
+  montarFaixas,
+  temColunas,
+  validar,
+} from '../../../server/contract.js';
 
 /**
  * Bloco de conteúdo: Body__c é HTML vindo do editor rico do Form Builder
@@ -241,6 +249,49 @@ function ReferenciaMultipla({ item, values, onChange, erro }) {
  * vive dentro de uma seção e tem regra de visibilidade própria, como qualquer
  * outro componente.
  */
+/**
+ * Corpo de uma seção (ou de um item de lista). Com `columns` (Columns__c), o
+ * layout vem da seção: faixas de colunas iguais, cada componente empilhado na
+ * sua coluna, quebradas pelos componentes de linha inteira — ver
+ * montarFaixas(). Sem `columns` a definição é de antes das colunas, e cada
+ * campo usa a própria largura (`width`), como antes.
+ *
+ * As faixas são montadas com TODOS os componentes e só depois filtradas pelo
+ * `mostra`: um componente oculto por regra não junta as colunas de cima com
+ * as de baixo, e cada coluna mantém o seu lugar.
+ */
+function CorpoDaSecao({ secao, itens, mostra, render }) {
+  if (!temColunas(secao)) {
+    return <div className="body">{itens.filter(mostra).map(render)}</div>;
+  }
+  const faixas = montarFaixas(secao, itens)
+    .map((faixa) =>
+      faixa.full
+        ? { full: mostra(faixa.full) ? faixa.full : null }
+        : { columns: faixa.columns.map((col) => col.filter(mostra)) }
+    )
+    .filter((faixa) => (faixa.columns ? faixa.columns.some((col) => col.length) : faixa.full));
+  return (
+    <div className="body body-colunas">
+      {faixas.map((faixa, i) =>
+        faixa.full ? (
+          <div className="faixa faixa-inteira" key={i}>
+            {render(faixa.full)}
+          </div>
+        ) : (
+          <div className="faixa" key={i} style={{ '--cols': faixa.columns.length }}>
+            {faixa.columns.map((col, c) => (
+              <div className="faixa-col" key={c}>
+                {col.map(render)}
+              </div>
+            ))}
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
 function Componente({ item, values, onChange, files, onFiles, erro }) {
   const kind = item.kind ?? 'field';
 
@@ -401,7 +452,6 @@ function Lista({ secao, objeto, values, onLista, files, onFiles }) {
 
         {itens.map((item, i) => {
           const escopo = escopoDoItem(objeto, values, item);
-          const campos = secao.fields.filter((f) => !f.hidden && isVisible(f, escopo));
           return (
           <div className="lista-item" key={`${secao.id}-${i}`}>
             <div className="lista-item-topo">
@@ -417,8 +467,11 @@ function Lista({ secao, objeto, values, onLista, files, onFiles }) {
                 ×
               </button>
             </div>
-            <div className="body">
-              {campos.map((f) =>
+            <CorpoDaSecao
+              secao={secao}
+              itens={secao.fields}
+              mostra={(f) => !f.hidden && isVisible(f, escopo)}
+              render={(f) =>
                 (f.kind ?? 'field') === 'content' ? (
                   <BlocoConteudo key={f.apiName} html={f.html} />
                 ) : (f.kind ?? 'field') === 'attachment' ? (
@@ -457,8 +510,8 @@ function Lista({ secao, objeto, values, onLista, files, onFiles }) {
                     }
                   />
                 )
-              )}
-            </div>
+              }
+            />
           </div>
           );
         })}
@@ -579,8 +632,11 @@ export default function FormRenderer({
                 {section.repeating && <span className="ruled">repetível</span>}
               </header>
             )}
-            <div className="body">
-              {visiveis.map((f) => (
+            <CorpoDaSecao
+              secao={section}
+              itens={section.fields}
+              mostra={(f) => isVisible(f, values) && !f.hidden}
+              render={(f) => (
                 <Componente
                   key={f.apiName}
                   item={f}
@@ -590,8 +646,8 @@ export default function FormRenderer({
                   onFiles={onFiles}
                   erro={errosPorCampo[f.apiName]}
                 />
-              ))}
-            </div>
+              )}
+            />
           </div>
         );
       })}

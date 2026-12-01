@@ -665,7 +665,7 @@ export async function schemaEFormulario(objectApiName, { specSoql, recordTypeDev
   // batch cortar o que vem depois. É otimização — quem garante o resultado
   // completo é o `consultasEmLote`, que confere `done` e refaz o que veio
   // cortado. Ver a explicação e as medições lá.
-  const { raw, request, refeitos, registros } = await consultasEmLote({
+  const { raw, request, refeitos, registros, erro } = await consultasEmLote({
     spec: specSoql,
     recordType: palpite ? qRt : null,
     dependentes: qDependentes,
@@ -681,6 +681,8 @@ export async function schemaEFormulario(objectApiName, { specSoql, recordTypeDev
     campos,
     controladorDe,
     spec: registros('spec'),
+    /** `errorCode — message` quando a SOQL da especificação falhou; null quando deu certo. */
+    erroDaSpec: erro('spec'),
     recordType: registros('recordType')[0] ?? null,
     palpiteRecusado: Boolean(recordTypeDevName) && !palpite,
     /** Subrequisições que o batch truncou e precisaram ser refeitas sozinhas. */

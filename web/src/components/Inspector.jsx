@@ -1,6 +1,9 @@
 import { Fragment, useEffect, useState } from 'react';
 import * as api from '../api.js';
 import SlaPanel from './SlaPanel.jsx';
+import { CONTEXTO_DO_CANAL } from '../../../server/contract.js';
+
+const rotuloDoCanal = (chave) => CONTEXTO_DO_CANAL.find((c) => c.chave === chave)?.label ?? chave;
 
 const formatBytes = (n) =>
   n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(2)} MB` : `${Math.round(n / 1024).toLocaleString('pt-BR')} KB`;
@@ -276,6 +279,8 @@ function Payload({ contract, result, createResult, creating, onCreate }) {
   }
 
   const injetados = Object.entries(result.injectedFields ?? {});
+  const doCanal = Object.entries(result.channelFields ?? {});
+  const canalSemDestino = result.channelIgnored ?? [];
 
   return (
     <>
@@ -330,6 +335,38 @@ function Payload({ contract, result, createResult, creating, onCreate }) {
           {result.injectedOverwroteForm?.length > 0 && (
             <div className="hidden-list">
               sobrescreveram o que veio do formulário: {result.injectedOverwroteForm.join(', ')}
+            </div>
+          )}
+        </div>
+      )}
+
+      {(doCanal.length > 0 || canalSemDestino.length > 0) && (
+        <div className="note">
+          <strong>Contexto do canal (Magic Link)</strong>, gravado no campo que o formulário indica
+          {doCanal.length > 0 ? ':' : '.'}
+          {doCanal.length > 0 && (
+            <dl className="created injected">
+              {doCanal.map(([apiName, valor]) => (
+                <Fragment key={apiName}>
+                  <dt className="mono">{apiName}</dt>
+                  <dd className="mono">{String(valor)}</dd>
+                </Fragment>
+              ))}
+            </dl>
+          )}
+          <div className="help">
+            Não são perguntas do formulário: o canal sabe quem é o analista e qual é a sessão. No
+            Salesforce, o caso auxiliar copia os dois para o Caso.
+          </div>
+          {canalSemDestino.length > 0 && (
+            <div className="hidden-list">
+              preenchido, mas o formulário não diz onde gravar, então fica fora do envio:{' '}
+              {canalSemDestino.map(rotuloDoCanal).join(', ')}
+            </div>
+          )}
+          {result.channelOverwroteForm?.length > 0 && (
+            <div className="hidden-list">
+              sobrescreveram o que veio do formulário: {result.channelOverwroteForm.join(', ')}
             </div>
           )}
         </div>

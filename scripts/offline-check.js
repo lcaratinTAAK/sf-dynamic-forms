@@ -11,8 +11,8 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { flowMetadataToContract } from '../server/adapters/screenflow.js';
 import { layoutToContract } from '../server/adapters/uiapi.js';
-import { specToContract } from '../server/adapters/formspec.js';
-import { isVisible, buildSubmitPayload } from '../server/contract.js';
+import { specToContract, querySpec } from '../server/adapters/formspec.js';
+import { isVisible, buildSubmitPayload, montarFaixas, temColunas, emailValido } from '../server/contract.js';
 
 // Os fixtures foram capturados via PowerShell, que grava UTF-8 com BOM.
 const fixture = (name) =>
@@ -386,6 +386,138 @@ assert.deepEqual(subsLista[2].body.records[0], {
 });
 line('  lista           → composite:');
 line(JSON.stringify(comLista.request, null, 2).split('\n').map((l) => '    ' + l).join('\n'));
+
+// ---------------------------------------------------------------------------
+line();
+rule();
+line('COLUNAS DA SEÇÃO — Columns__c / Column__c / FullRow__c → faixas');
+rule();
+
+// A seção diz quantas colunas tem; o componente, em qual empilha ou que
+// ocupa a linha inteira. Uma seção sem Columns__c é de antes das colunas e
+// continua no caminho do `width`.
+const FORM_COLS = 'a1Xbe000000COLS0';
+const SECAO_COLS = 'a1Xbe000000COLS1';
+const SECAO_LEGADA = 'a1Xbe000000COLS2';
+const campoCols = (id, parent, sort, extra) => ({
+  Id: id,
+  Name: id,
+  RecordType: { DeveloperName: 'Field' },
+  Form__c: FORM_COLS,
+  Parent__c: parent,
+  Sort__c: sort,
+  FieldApiName__c: `Campo${id.slice(-2)}__c`,
+  ...extra,
+});
+const contratoCols = specToContract(
+  [
+    { Id: FORM_COLS, Name: 'teste_colunas', RecordType: { DeveloperName: 'Form' }, ObjectApiName__c: 'Case' },
+    { Id: SECAO_COLS, Name: 'Endereço', RecordType: { DeveloperName: 'Section' }, Form__c: FORM_COLS, Sort__c: 10, Columns__c: 2 },
+    campoCols('a1Xbe00000COLSA1', SECAO_COLS, 10, { Column__c: 1 }),
+    campoCols('a1Xbe00000COLSA2', SECAO_COLS, 20, { Column__c: 1 }),
+    campoCols('a1Xbe00000COLSA3', SECAO_COLS, 30, { Column__c: 2 }),
+    campoCols('a1Xbe00000COLSA4', SECAO_COLS, 40, { FullRow__c: true }),
+    campoCols('a1Xbe00000COLSA5', SECAO_COLS, 50, { Column__c: 7 }),
+    { Id: SECAO_LEGADA, Name: 'Antiga', RecordType: { DeveloperName: 'Section' }, Form__c: FORM_COLS, Sort__c: 20 },
+    campoCols('a1Xbe00000COLSB1', SECAO_LEGADA, 10, { Width__c: 'HALF' }),
+  ],
+  { formId: FORM_COLS, objectApiName: 'Case', indiceDeCampos: {}, picklists: null, rt: null }
+);
+const [secaoCols, secaoLegada] = contratoCols.sections;
+assert.equal(secaoCols.columns, 2);
+assert.equal(temColunas(secaoCols), true);
+assert.equal(temColunas(secaoLegada), false, 'sem Columns__c: caminho legado do width');
+assert.equal(secaoLegada.fields[0].width, 'HALF');
+assert.equal(secaoCols.fields.length, 5, 'fields continua plano');
+const nomes = (lista) => lista.map((f) => f.apiName.slice(-4, -3));
+const faixasCols = montarFaixas(secaoCols);
+assert.equal(faixasCols.length, 3, 'colunas, linha inteira, colunas');
+assert.deepEqual(faixasCols[0].columns.map(nomes), [['1', '2'], ['3']]);
+assert.ok(faixasCols[1].full, 'FullRow__c quebra as colunas');
+assert.deepEqual(
+  faixasCols[2].columns.map(nomes),
+  [[], ['5']],
+  'coluna acima da última vai para a última'
+);
+assert.equal(
+  montarFaixas({ columns: 1 }, secaoCols.fields).length,
+  1,
+  'numa coluna só não existe linha inteira'
+);
+line(`  ${secaoCols.label} (2 colunas) : ${faixasCols.length} faixas`);
+line(`  ${secaoLegada.label} (sem colunas): width=${secaoLegada.fields[0].width}`);
+
+// ---------------------------------------------------------------------------
+line();
+rule();
+line('CONTEXTO DO CANAL — e-mail do analista e SK session (SWSS-5528)');
+rule();
+
+// A raiz diz em que campo o canal grava cada valor; o valor vem do canal, em
+// values.__channelContext, e não de uma pergunta do formulário.
+const FORM_CANAL = 'a1Xbe000000CANL0';
+const SECAO_CANAL = 'a1Xbe000000CANL1';
+const linhasCanal = (raizExtra) => [
+  {
+    Id: FORM_CANAL,
+    Name: 'teste_canal',
+    RecordType: { DeveloperName: 'Form' },
+    ObjectApiName__c: 'CaseFormSubmission__c',
+    VersionFieldApiName__c: 'FormVersionKey__c',
+    VersionKey__c: 'teste_canal#1',
+    ...raizExtra,
+  },
+  { Id: SECAO_CANAL, Name: 'Dados', RecordType: { DeveloperName: 'Section' }, Form__c: FORM_CANAL, Sort__c: 10 },
+  {
+    Id: 'a1Xbe000000CANL2',
+    Name: 'Descrição',
+    RecordType: { DeveloperName: 'Field' },
+    Form__c: FORM_CANAL,
+    Parent__c: SECAO_CANAL,
+    Sort__c: 10,
+    FieldApiName__c: 'Description__c',
+  },
+];
+const opcoesCanal = { formId: FORM_CANAL, objectApiName: 'CaseFormSubmission__c', indiceDeCampos: {}, picklists: null, rt: null };
+const comCanal = specToContract(
+  linhasCanal({ AnalystEmailFieldApiName__c: 'MagiclinkAnalystEmail__c', SkSessionFieldApiName__c: 'SKSession__c' }),
+  opcoesCanal
+);
+assert.equal(comCanal.formDefinition.analystEmailFieldApiName, 'MagiclinkAnalystEmail__c');
+assert.equal(comCanal.formDefinition.skSessionFieldApiName, 'SKSession__c');
+
+const contexto = { analystEmail: ' analista@exemplo.com ', skSession: 'sk-123' };
+const pCanal = buildSubmitPayload(comCanal, { Description__c: 'oi', __channelContext: contexto });
+assert.equal(pCanal.request.body.MagiclinkAnalystEmail__c, 'analista@exemplo.com', 'gravado no campo da definição, sem espaços');
+assert.equal(pCanal.request.body.SKSession__c, 'sk-123');
+assert.equal(pCanal.request.body.FormVersionKey__c, 'teste_canal#1', 'a versão continua indo');
+assert.deepEqual(pCanal.channelFields, { MagiclinkAnalystEmail__c: 'analista@exemplo.com', SKSession__c: 'sk-123' });
+assert.equal(pCanal.request.body.__channelContext, undefined, 'o contexto não vaza como campo');
+
+const semSessao = buildSubmitPayload(comCanal, { __channelContext: { analystEmail: 'a@b.co', skSession: '  ' } });
+assert.equal(semSessao.request.body.SKSession__c, undefined, 'fora de um atendimento não existe SK session');
+assert.equal(semSessao.request.body.MagiclinkAnalystEmail__c, 'a@b.co');
+
+const semContexto = buildSubmitPayload(comCanal, { Description__c: 'oi' });
+assert.deepEqual(semContexto.channelFields, {}, 'sem contexto, o envio fica como antes');
+assert.equal(semContexto.request.body.MagiclinkAnalystEmail__c, undefined);
+
+// Org sem o deploy (ou objeto sem esses campos): a raiz vem sem os nomes e o
+// valor digitado não vai — volta em channelIgnored para a tela avisar.
+const semDestino = specToContract(linhasCanal({}), opcoesCanal);
+assert.equal(semDestino.formDefinition.analystEmailFieldApiName, null);
+const pSemDestino = buildSubmitPayload(semDestino, { __channelContext: contexto });
+assert.deepEqual(pSemDestino.channelIgnored, ['analystEmail', 'skSession']);
+assert.equal(pSemDestino.request.body.MagiclinkAnalystEmail__c, undefined);
+
+assert.equal(emailValido('analista@exemplo.com'), true);
+assert.equal(emailValido("o'neil@exemplo.com.br"), true);
+assert.equal(emailValido('analista'), false, 'mesmo padrão do FormAuxiliaryCaseService');
+
+assert.match(querySpec(FORM_CANAL), /AnalystEmailFieldApiName__c, SkSessionFieldApiName__c/);
+assert.doesNotMatch(querySpec(FORM_CANAL, { semCamposDoCanal: true }), /AnalystEmailFieldApiName__c/);
+line(`  com destino     : ${JSON.stringify(pCanal.channelFields)}`);
+line(`  sem destino     : ignorados=${pSemDestino.channelIgnored.join(', ')}`);
 
 line();
 rule();
